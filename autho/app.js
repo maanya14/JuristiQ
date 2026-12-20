@@ -474,13 +474,13 @@ app.post("/createcase", isLoggedIn, async (req, res) => {
 
     // Reject duplicate case_ref_no up front with a clean message
     // (the schema's unique index would also catch this, but this gives a nicer error)
-    const existingCase = await casesModel.findOne({ case_ref_no });
+    const existingCase = await casesModel.findOne({ case_ref_no, user: user._id });
     if (existingCase) {
       return res.status(400).json({ success: false, message: "A case with this reference number already exists" });
     }
 
     // --- 1. Find or create the client for this case_ref_no ---
-    let client = await clientModel.findOne({ case_ref_no });
+    let client = await clientModel.findOne({ case_ref_no, user: user._id });
     if (!client) {
       if (!clientName || !phone) {
         return res.status(400).json({
@@ -498,15 +498,19 @@ app.post("/createcase", isLoggedIn, async (req, res) => {
     }
 
     // --- 2. Find or create the fee record for this case_ref_no ---
-    let feeRecord = await FeesModel.findOne({ case_ref_no });
+    let feeRecord = await FeesModel.findOne({ case_ref_no, user: user._id });
     if (!feeRecord && fees !== undefined && fees !== null) {
+      const totalFees = Number(fees);
+      const pendingFees = pending_fees !== undefined
+        ? Number(pending_fees)
+        : totalFees;
       feeRecord = await FeesModel.create({
         user: user._id,
         case_ref_no,
         clientName: client.client_name,
-        fees,
-        amount_paid: 0,
-        pending_fees: pending_fees !== undefined ? pending_fees : fees,
+        fees: totalFees,
+        amount_paid: Math.max(0, totalFees - pendingFees),
+        pending_fees: pendingFees,
         payment_mode: payment_mode || "Cash",
         due_date: due_date ? new Date(due_date) : new Date(),
       });
@@ -548,17 +552,22 @@ app.post("/createcase", isLoggedIn, async (req, res) => {
   } catch (error) {
     console.error("Error creating case:", error);
     if (error.code === 11000) {
-      return res.status(400).json({ success: false, message: "Duplicate case reference number" });
+      return res.status(400).json({
+        success: false,
+        message: "This case reference number already exists for your account"
+      });
     }
     res.status(500).json({ success: false, message: "Internal server error" });
   }
 });
-app.put("/updatecase/:case_ref_no", async (req, res) => {
+app.put("/updatecase/:case_ref_no", isLoggedIn, async (req, res) => {
   try {
     const caseRefNo = Number(req.params.case_ref_no);
+    const user = await userModel.findOne({ email: req.user.email });
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
 
     const updatedCase = await casesModel.findOneAndUpdate(
-      { case_ref_no: caseRefNo },
+      { case_ref_no: caseRefNo, user: user._id },
       {
         caseTitle: req.body.caseTitle,
         clientName: req.body.clientName,
@@ -580,6 +589,9 @@ app.put("/updatecase/:case_ref_no", async (req, res) => {
       const feeUpdate = {};
       if (req.body.fees !== undefined) feeUpdate.fees = req.body.fees;
       if (req.body.pending_fees !== undefined) feeUpdate.pending_fees = req.body.pending_fees;
+      if (req.body.fees !== undefined && req.body.pending_fees !== undefined) {
+        feeUpdate.amount_paid = Number(req.body.fees) - Number(req.body.pending_fees);
+      }
       if (req.body.clientName !== undefined) feeUpdate.clientName = req.body.clientName;
       await FeesModel.findByIdAndUpdate(updatedCase.feeRecord, feeUpdate);
     }
@@ -597,10 +609,11 @@ app.put("/updatecase/:case_ref_no", async (req, res) => {
 });
 
 // Get client details by case reference number
-app.get("/clients/:case_ref_no", async (req, res) => {
+app.get("/clients/:case_ref_no", isLoggedIn, async (req, res) => {
   try {
     const { case_ref_no } = req.params;
-    const client = await clientModel.findOne({ case_ref_no });
+    const user = await userModel.findOne({ email: req.user.email });
+    const client = await clientModel.findOne({ case_ref_no: Number(case_ref_no), user: user._id });
 
     if (!client) {
       return res.status(404).json({ message: "Client not found" });
@@ -640,6 +653,22 @@ app.get("/clients", isLoggedIn, async (req, res) => {
 app.post("/createclient", isLoggedIn, async (req, res) => {
   try {
     const { client_name, phone, case_ref_no } = req.body;
+    const normalizedPhone = String(phone || "").trim();
+    const normalizedCaseRef = Number(case_ref_no);
+
+    if (!client_name || !normalizedPhone || !Number.isInteger(normalizedCaseRef)) {
+      return res.status(400).json({
+        success: false,
+        message: "Client name, phone number, and case reference number are required"
+      });
+    }
+
+    if (!/^\d{10}$/.test(normalizedPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Phone number must contain exactly 10 digits"
+      });
+    }
 
     // Find the logged-in user
     const user = await userModel.findOne({ email: req.user.email });
@@ -649,20 +678,20 @@ app.post("/createclient", isLoggedIn, async (req, res) => {
     }
 
     // Check if the client with the same case_ref_no already exists for this user
-    const existingClient = await clientModel.findOne({ case_ref_no, user: user._id });
+    const existingClient = await clientModel.findOne({ case_ref_no: normalizedCaseRef, user: user._id });
     if (existingClient) {
       return res.status(400).json({ message: "Case reference number already exists for this user" });
     }
 
     // If a case with this case_ref_no already exists (e.g. it was created
     // before the client was), link the two together both ways.
-    const matchingCase = await casesModel.findOne({ case_ref_no });
+    const matchingCase = await casesModel.findOne({ case_ref_no: normalizedCaseRef, user: user._id });
 
     // Create a new client associated with the logged-in user
     const newClient = new clientModel({
       client_name,
-      phone,
-      case_ref_no,
+      phone: normalizedPhone,
+      case_ref_no: normalizedCaseRef,
       user: user._id,
       case: matchingCase ? matchingCase._id : undefined,
     });
@@ -681,6 +710,18 @@ app.post("/createclient", isLoggedIn, async (req, res) => {
     res.status(201).json({ success: true, message: "Client created successfully", client: newClient });
   } catch (error) {
     console.error("Error creating client:", error);
+    if (error.code === 11000) {
+      return res.status(400).json({
+        success: false,
+        message: "Case reference number already exists"
+      });
+    }
+    if (error.name === "ValidationError") {
+      return res.status(400).json({
+        success: false,
+        message: error.message
+      });
+    }
     res.status(500).json({ success: false, message: "Internal server error" });
   }
 });
@@ -696,7 +737,7 @@ app.delete("/deletecases/:caseTitle", async (req, res) => {
     res.send("eroor");
   }
 });
-app.delete("/deletecase/:case_ref_no", async (req, res) => {
+app.delete("/deletecase/:case_ref_no", isLoggedIn, async (req, res) => {
   const { case_ref_no } = req.params;
 
   if (isNaN(case_ref_no)) {
@@ -704,7 +745,13 @@ app.delete("/deletecase/:case_ref_no", async (req, res) => {
   }
 
   try {
-    const result = await casesModel.deleteOne({ case_ref_no: Number(case_ref_no) });
+    const user = await userModel.findOne({ email: req.user.email });
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+    const result = await casesModel.deleteOne({
+      case_ref_no: Number(case_ref_no),
+      user: user._id
+    });
 
     if (result.deletedCount === 0) {
       return res.status(404).json({ success: false, message: "Case not found" });
@@ -778,22 +825,72 @@ app.post("/createfee", isLoggedIn, async (req, res) => {
     // Extract all required fields from req.body
     const { case_ref_no, clientName, fees, amount_paid, pending_fees, payment_mode, due_date, remarks } = req.body;
 
+    const numericFees = Number(fees);
+    const numericAmountPaid = Number(amount_paid);
+    const numericPendingFees = Number(pending_fees);
+
     // Check if all required fields are present
-    if (!case_ref_no || !clientName || !fees || !amount_paid || !pending_fees || !payment_mode || !due_date) {
+    if (
+      !case_ref_no ||
+      !clientName ||
+      !Number.isFinite(numericFees) ||
+      !Number.isFinite(numericAmountPaid) ||
+      !Number.isFinite(numericPendingFees) ||
+      !payment_mode ||
+      !due_date
+    ) {
       return res.status(400).json({ success: false, message: "All fields are required." });
+    }
+
+    if (numericFees < 0 || numericAmountPaid < 0 || numericPendingFees < 0) {
+      return res.status(400).json({ success: false, message: "Fee values cannot be negative." });
+    }
+
+    if (numericAmountPaid + numericPendingFees !== numericFees) {
+      return res.status(400).json({
+        success: false,
+        message: "Amount paid plus pending fees must equal total fees."
+      });
     }
 
     // If a case with this case_ref_no already exists (e.g. it was created
     // before the fee record was), link the two together both ways.
-    const matchingCase = await casesModel.findOne({ case_ref_no });
+    const matchingCase = await casesModel.findOne({ case_ref_no, user: user._id });
+
+    const existingFee = await FeesModel.findOne({ case_ref_no, user: user._id });
+    if (existingFee) {
+      existingFee.clientName = clientName;
+      existingFee.fees = numericFees;
+      existingFee.amount_paid = numericAmountPaid;
+      existingFee.pending_fees = numericPendingFees;
+      existingFee.payment_mode = payment_mode;
+      existingFee.due_date = new Date(due_date);
+      existingFee.remarks = remarks;
+      existingFee.case = matchingCase ? matchingCase._id : existingFee.case;
+      await existingFee.save();
+
+      if (matchingCase) {
+        matchingCase.feeRecord = existingFee._id;
+        matchingCase.fees = numericFees;
+        matchingCase.pending_fees = numericPendingFees;
+        matchingCase.clientName = clientName;
+        await matchingCase.save();
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Fee record updated successfully!",
+        fee: existingFee
+      });
+    }
 
     const newFee = new FeesModel({
       user: user._id,
       case_ref_no,
       clientName,
-      fees,
-      amount_paid,
-      pending_fees,
+      fees: numericFees,
+      amount_paid: numericAmountPaid,
+      pending_fees: numericPendingFees,
       payment_mode,
       due_date: new Date(due_date),
       remarks,
@@ -856,9 +953,16 @@ app.post("/existing", async (req, res) => {
     res.status(500).json({ message: "Internal server error" });
   }
 });
-app.put("/updatefee/:id", async (req, res) => {
+app.put("/updatefee/:id", isLoggedIn, async (req, res) => {
   try {
-    const updatedFee = await FeesModel.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const user = await userModel.findOne({ email: req.user.email });
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+    const updatedFee = await FeesModel.findOneAndUpdate(
+      { _id: req.params.id, user: user._id },
+      req.body,
+      { new: true }
+    );
     if (!updatedFee) return res.status(404).json({ message: "Fee record not found" });
 
     // Keep the linked case's fees/pending_fees in sync, the other direction
@@ -878,9 +982,15 @@ app.put("/updatefee/:id", async (req, res) => {
 });
 
 
-app.delete("/deletefee/:id", async (req, res) => {
+app.delete("/deletefee/:id", isLoggedIn, async (req, res) => {
   try {
-    const deletedFee = await FeesModel.findByIdAndDelete(req.params.id);
+    const user = await userModel.findOne({ email: req.user.email });
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+    const deletedFee = await FeesModel.findOneAndDelete({
+      _id: req.params.id,
+      user: user._id
+    });
     if (!deletedFee) return res.status(404).json({ message: "Fee record not found" });
     res.json({ message: "Fee record deleted successfully!" });
   } catch (error) {
@@ -895,7 +1005,10 @@ app.delete("/deleteclient/:id", isLoggedIn, async (req, res) => {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    const deletedClient = await clientModel.findByIdAndDelete(req.params.id);
+    const deletedClient = await clientModel.findOneAndDelete({
+      _id: req.params.id,
+      user: user._id
+    });
     if (!deletedClient) {
       return res.status(404).json({ success: false, message: "Client not found" });
     }

@@ -29,7 +29,6 @@ const casesSchema = mongoose.Schema({
   case_ref_no: {
     type: Number,
     required: true,
-    unique: true // one case per reference number, enforced at the DB level
   },
   // Kept for quick display, but kept in sync with the linked fee record
   // by the /createcase and /updatecase routes rather than edited directly.
@@ -39,5 +38,7 @@ const casesSchema = mongoose.Schema({
     { type: mongoose.Schema.Types.ObjectId, ref: "post" }
   ]
 });
+
+casesSchema.index({ user: 1, case_ref_no: 1 }, { unique: true });
 
 module.exports = mongoose.model('cases', casesSchema);

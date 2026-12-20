@@ -59,7 +59,8 @@ function MyCases() {
       try {
         await axios.put(
           `https://juristiq.onrender.com/updatecase/${editingCase.case_ref_no}`,
-          updatePayload
+          updatePayload,
+          { withCredentials: true }
         )
         e.target.reset()
         setEditingCase(null)
@@ -108,7 +109,10 @@ function MyCases() {
   const handleDelete = async (case_ref_no) => {
     if (!window.confirm("Are you sure you want to delete this case?")) return
     try {
-      await axios.delete(`https://juristiq.onrender.com/deletecase/${case_ref_no}`)
+      await axios.delete(
+        `https://juristiq.onrender.com/deletecase/${case_ref_no}`,
+        { withCredentials: true }
+      )
       fetchCases()
     } catch (error) {
       console.error("Error deleting case:", error)

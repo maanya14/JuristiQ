@@ -21,17 +21,17 @@ const clientSchema = mongoose.Schema({
     trim: true,     // Removes extra spaces
   },
   phone: {
-    type: Number,
+    type: String,
     required: true,
     validate: {
-      validator: (value) => /^\d{10}$/.test(value), // Ensures the phone number is 10 digits
+      validator: (value) => /^\d{10}$/.test(value),
       message: "Phone number must be 10 digits",
     },
   },
   case_ref_no: {
     type: Number,
     required: true,
-    unique: true, // Ensures each case_ref_no is unique
   },
 });
+clientSchema.index({ user: 1, case_ref_no: 1 }, { unique: true });
 module.exports = mongoose.model('client', clientSchema);

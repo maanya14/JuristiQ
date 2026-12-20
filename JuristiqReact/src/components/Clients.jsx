@@ -57,7 +57,8 @@ const fetchClients = async () => {
       e.target.reset() // Clear form fields
     } catch (error) {
       console.error("Error adding client:", error)
-      alert("Error adding client. Try again.")
+      const message = error.response?.data?.message || "Error adding client. Try again."
+      alert(message)
     }
   }
 

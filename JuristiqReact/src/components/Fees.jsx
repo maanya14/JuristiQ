@@ -104,7 +104,8 @@ function Fees() {
       if (editingFee) {
         await axios.put(
           `https://juristiq.onrender.com/updatefee/${editingFee._id}`,
-          feeData
+          feeData,
+          { withCredentials: true }
         );
       } else {
         await axios.post("https://juristiq.onrender.com/createfee", feeData, {
@@ -127,7 +128,10 @@ function Fees() {
   const handleDelete = async (fee) => {
     if (!window.confirm("Are you sure you want to delete this fee record?")) return;
     try {
-      await axios.delete(`https://juristiq.onrender.com/deletefee/${fee._id}`);
+      await axios.delete(
+        `https://juristiq.onrender.com/deletefee/${fee._id}`,
+        { withCredentials: true }
+      );
       fetchFees();
     } catch (error) {
       console.error("Error deleting fee record:", error);
@@ -227,13 +231,12 @@ function Fees() {
                 min="0"
                 defaultValue={editingFee?.amount_paid ?? autoAmountPaid}
                 key={`amountPaid-${linkedCase?._id || "none"}-${editingFee?._id || "new"}`}
-                readOnly={!!linkedCase}
                 required
               />
 
               {linkedCase && (
                 <p className="case-lookup-hint found" style={{ marginTop: 0 }}>
-                  Amount paid pulled from case record
+                  Amount paid is pre-filled from the case record and can be changed
                 </p>
               )}
 
